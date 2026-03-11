@@ -416,6 +416,7 @@ class NemotronV3Mamba2Mixer(nn.Module):
         num_hidden_layers: int,
         rescale_prenorm_residual: bool = True,
         buffer_device: torch.device | None = None,
+        init_std: float = 0.02,
     ) -> None:
         """Initialize Mamba2Mixer weights following NemotronV3 spec."""
 
@@ -426,6 +427,18 @@ class NemotronV3Mamba2Mixer(nn.Module):
             return tensor
 
         with buffer_device:
+            # Initialize parameters that reset_parameters() would normally
+            # handle. Under deferred-init paths (no_init_weights +
+            # init_empty_weights + FSDP2 to_empty), reset_parameters is
+            # suppressed and these are left as uninitialized memory.
+            nn.init.normal_(self.in_proj.weight, std=init_std)
+            nn.init.normal_(self.conv1d.weight, std=init_std)
+            nn.init.normal_(self.out_proj.weight, std=init_std)
+            if self.conv1d.bias is not None:
+                nn.init.zeros_(self.conv1d.bias)
+            if hasattr(self.norm, 'weight'):
+                self.norm.weight.data.fill_(1.0)
+
             # dt_bias: inverse softplus initialization
             # Check _no_reinit flag to avoid re-initializing if called multiple times
             if not getattr(self.dt_bias, "_no_reinit", False):
@@ -444,7 +457,7 @@ class NemotronV3Mamba2Mixer(nn.Module):
             self.A_log._no_weight_decay = True
             self.D._no_weight_decay = True
 
-            # Zero biases (don't reinitialize weights - they use default init)
+            # Zero biases
             if self.in_proj.bias is not None:
                 nn.init.zeros_(self.in_proj.bias)
             if self.out_proj.bias is not None:
@@ -594,7 +607,14 @@ class NemotronV3Block(nn.Module):
         self.norm.reset_parameters()
 
         # Initialize mixer based on block type
-        if self.block_type == "mamba" or self.block_type == "attention":
+        if self.block_type == "mamba":
+            self.mixer.init_weights(
+                num_hidden_layers=num_hidden_layers,
+                rescale_prenorm_residual=rescale_prenorm_residual,
+                buffer_device=buffer_device,
+                init_std=init_std,
+            )
+        elif self.block_type == "attention":
             self.mixer.init_weights(
                 num_hidden_layers=num_hidden_layers,
                 rescale_prenorm_residual=rescale_prenorm_residual,
